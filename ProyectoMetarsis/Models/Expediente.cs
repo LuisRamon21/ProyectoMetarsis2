@@ -1,0 +1,32 @@
+﻿using System;
+using System.ComponentModel.DataAnnotations;
+
+namespace ProyectoMetarsis.Models
+{
+    public class Expediente
+    {
+        public int Id { get; set; }
+        public string? NumeroTelefono { get; set; }
+        public string? NumeroTelefonoHash { get; set; }
+        public DateTime FechaHoraRecepcion { get; set; } = DateTime.UtcNow;
+        public string? Estatus { get; set; }
+        public int PasoTriage { get; set; }
+
+        // Respuestas del Triage (campos sensibles cifrados con AES-256 en DbContext)
+        public string? SituacionActual { get; set; }
+        public string? Categoria { get; set; }
+        public string? SentimientoActual { get; set; }
+        public bool EsUrgente { get; set; }
+        public string? ContextoAdicional { get; set; }
+        public string? Prioridad { get; set; }
+
+        // Asignación y cierre
+        public int? ProfesionalAsignadoId { get; set; }
+        public string? ResultadoCaso { get; set; }
+
+        // Módulo 7: Control de tiempos y duración real de la sesión
+        public DateTime? FechaInicioAtencion { get; set; }
+        public DateTime? FechaFinAtencion { get; set; }
+        public int? DuracionMinutos { get; set; }
+    }
+}
