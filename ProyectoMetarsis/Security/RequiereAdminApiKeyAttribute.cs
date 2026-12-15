@@ -15,14 +15,21 @@ namespace ProyectoMetarsis.Security
             string? esperada = config["Seguridad:AdminApiKey"];
             string recibida = context.HttpContext.Request.Headers["X-Admin-Api-Key"].ToString();
 
-            // Si no hay clave configurada, se rechaza todo
-            if (string.IsNullOrWhiteSpace(esperada) ||
-                !CryptographicOperations.FixedTimeEquals(
-                    Encoding.UTF8.GetBytes(recibida), Encoding.UTF8.GetBytes(esperada)))
+            if (!ApiKeyValida(recibida, esperada))
             {
                 context.Result = new UnauthorizedObjectResult(
-                    new { mensaje = "API Key administrativa inválida o ausente." });
+                    new { mensaje = "API Key administrativa invalida o ausente." });
             }
+        }
+
+        internal static bool ApiKeyValida(string? recibida, string? esperada)
+        {
+            if (string.IsNullOrWhiteSpace(esperada))
+                return false;
+
+            byte[] hashRecibida = SHA256.HashData(Encoding.UTF8.GetBytes(recibida ?? string.Empty));
+            byte[] hashEsperada = SHA256.HashData(Encoding.UTF8.GetBytes(esperada));
+            return CryptographicOperations.FixedTimeEquals(hashRecibida, hashEsperada);
         }
     }
 }

@@ -37,6 +37,15 @@ namespace ProyectoMetarsis.Data
                 .HasConversion(conversorEncriptacion)
                 .HasColumnType("nvarchar(max)");
 
+            modelBuilder.Entity<MensajeChat>()
+                .HasIndex(m => m.ExpedienteId);
+
+            modelBuilder.Entity<MensajeChat>()
+                .HasOne<Expediente>()
+                .WithMany()
+                .HasForeignKey(m => m.ExpedienteId)
+                .OnDelete(DeleteBehavior.Cascade);
+
             // Expediente: campos clínicos y teléfono cifrados con AES-256
             modelBuilder.Entity<Expediente>()
                 .Property(e => e.SituacionActual)
@@ -68,14 +77,26 @@ namespace ProyectoMetarsis.Data
                 .HasIndex(e => e.NumeroTelefonoHash);
 
             modelBuilder.Entity<Expediente>()
+                .Property(e => e.Estatus)
+                .HasMaxLength(450);
+
+            modelBuilder.Entity<Expediente>()
                 .HasIndex(e => e.Estatus);
+
+            modelBuilder.Entity<Expediente>()
+                .HasOne<Profesional>()
+                .WithMany()
+                .HasForeignKey(e => e.ProfesionalAsignadoId)
+                .OnDelete(DeleteBehavior.SetNull);
 
             modelBuilder.Entity<Profesional>()
                 .Property(p => p.NumeroTelefonoHash)
                 .HasMaxLength(64);
 
             modelBuilder.Entity<Profesional>()
-                .HasIndex(p => p.NumeroTelefonoHash);
+                .HasIndex(p => p.NumeroTelefonoHash)
+                .IsUnique()
+                .HasFilter("[NumeroTelefonoHash] IS NOT NULL");
         }
     }
 }

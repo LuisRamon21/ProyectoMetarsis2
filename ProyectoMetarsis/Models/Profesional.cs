@@ -1,6 +1,5 @@
 ﻿using System;
 
-
 namespace ProyectoMetarsis.Models
 {
     public class Profesional

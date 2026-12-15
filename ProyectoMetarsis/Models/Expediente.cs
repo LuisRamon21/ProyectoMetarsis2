@@ -9,7 +9,10 @@ namespace ProyectoMetarsis.Models
         public string? NumeroTelefono { get; set; }
         public string? NumeroTelefonoHash { get; set; }
         public DateTime FechaHoraRecepcion { get; set; } = DateTime.UtcNow;
+
+        [MaxLength(450)]
         public string? Estatus { get; set; }
+
         public int PasoTriage { get; set; }
 
         // Respuestas del Triage (campos sensibles cifrados con AES-256 en DbContext)

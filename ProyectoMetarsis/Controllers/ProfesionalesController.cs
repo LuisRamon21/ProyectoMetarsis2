@@ -8,21 +8,19 @@ using ProyectoMetarsis.Dtos;
 using ProyectoMetarsis.Models;
 using ProyectoMetarsis.Security;
 using System;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading.Tasks;
 
 namespace ProyectoMetarsis.Controllers
 {
     // Endpoints administrativos protegidos para gestionar psicólogos y su disponibilidad
     [ApiController]
+    [RequiereAdminApiKey]
     [Route("api/[controller]")]
     public class ProfesionalesController : ControllerBase
     {
         private readonly ApplicationDbContext _context;
         private readonly ILogger<ProfesionalesController> _logger;
         private readonly string _llaveBlindIndex;
-        private readonly string _adminApiKey;
 
         public ProfesionalesController(
             ApplicationDbContext context,
@@ -34,9 +32,6 @@ namespace ProyectoMetarsis.Controllers
             // Llave HMAC para calcular el Blind Index de búsqueda sin exponer números en texto plano
             _llaveBlindIndex = config["Seguridad:LlaveBlindIndex"]
                 ?? throw new InvalidOperationException("No se encontró 'Seguridad:LlaveBlindIndex' en la configuración.");
-            // Clave administrativa requerida en el encabezado X-Admin-Api-Key
-            _adminApiKey = config["Seguridad:AdminApiKey"]
-                ?? throw new InvalidOperationException("No se encontró 'Seguridad:AdminApiKey' en la configuración.");
         }
 
         // Actualiza el estado de disponibilidad de un profesional existente
@@ -45,13 +40,6 @@ namespace ProyectoMetarsis.Controllers
             int id,
             [FromBody] ActualizarDisponibilidadDto dto)
         {
-            // Verifica autorización administrativa antes de modificar datos
-            if (!Request.Headers.TryGetValue("X-Admin-Api-Key", out var apiKeyRecibida) ||
-                !ClaveCoincide(apiKeyRecibida.ToString(), _adminApiKey))
-            {
-                return Unauthorized(new { mensaje = "API Key administrativa inválida o ausente." });
-            }
-
             if (!ModelState.IsValid)
                 return BadRequest(ModelState);
 
@@ -85,21 +73,14 @@ namespace ProyectoMetarsis.Controllers
         [HttpPost]
         public async Task<IActionResult> CrearProfesional([FromBody] CrearProfesionalDto dto)
         {
-            // Verifica autorización administrativa antes de crear registros
-            if (!Request.Headers.TryGetValue("X-Admin-Api-Key", out var apiKeyRecibida) ||
-                !ClaveCoincide(apiKeyRecibida.ToString(), _adminApiKey))
-            {
-                return Unauthorized(new { mensaje = "API Key administrativa inválida o ausente." });
-            }
-
             if (!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            string telefonoNormalizado = dto.NumeroTelefono.Trim();
+            string? telefonoNormalizado = CriptografiaHelper.NormalizarTelefono(dto.NumeroTelefono);
             string? hash = CriptografiaHelper.GenerarBlindIndex(telefonoNormalizado, _llaveBlindIndex);
 
-            if (string.IsNullOrEmpty(hash))
-                return BadRequest(new { mensaje = "El número de teléfono no es válido." });
+            if (string.IsNullOrWhiteSpace(telefonoNormalizado) || string.IsNullOrEmpty(hash))
+                return BadRequest(new { mensaje = "El numero de telefono no es valido. Usa formato +521XXXXXXXXXX o whatsapp:+521XXXXXXXXXX." });
 
             // Busca duplicados consultando el hash determinista (Blind Index)
             bool yaExiste = await _context.Profesionales
@@ -140,14 +121,6 @@ namespace ProyectoMetarsis.Controllers
                 profesional.EstaDisponible,
                 profesional.CargaTrabajo
             });
-        }
-
-        // Compara claves en tiempo constante para mitigar ataques de temporización (timing attacks)
-        private static bool ClaveCoincide(string recibida, string esperada)
-        {
-            byte[] a = Encoding.UTF8.GetBytes(recibida);
-            byte[] b = Encoding.UTF8.GetBytes(esperada);
-            return CryptographicOperations.FixedTimeEquals(a, b);
         }
     }
 }

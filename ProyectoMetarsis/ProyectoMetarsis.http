@@ -1,6 +1,32 @@
-@ProyectoMetarsis_HostAddress = http://localhost:5296
+@host = http://localhost:5296
+@adminKey = CAMBIA_ESTA_API_KEY
 
-GET {{ProyectoMetarsis_HostAddress}}/weatherforecast/
-Accept: application/json
+### Obtener casos pendientes
+GET {{host}}/api/Expediente/pendientes
+X-Admin-Api-Key: {{adminKey}}
 
-###
+### Tomar caso (asigna profesional)
+PUT {{host}}/api/Expediente/tomar-caso/1?profesionalId=1
+X-Admin-Api-Key: {{adminKey}}
+
+### Crear profesional
+POST {{host}}/api/Profesionales
+Content-Type: application/json
+X-Admin-Api-Key: {{adminKey}}
+
+{
+  "nombre": "Dra. Ejemplo",
+  "numeroTelefono": "+5215512345678",
+  "especialidad": "Ansiedad",
+  "idioma": "Español",
+  "estaDisponible": true
+}
+
+### Actualizar disponibilidad
+PATCH {{host}}/api/Profesionales/1/disponibilidad
+Content-Type: application/json
+X-Admin-Api-Key: {{adminKey}}
+
+{
+  "estaDisponible": true
+}

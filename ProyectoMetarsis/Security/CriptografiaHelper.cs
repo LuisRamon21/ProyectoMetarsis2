@@ -85,6 +85,26 @@ namespace ProyectoMetarsis.Security
             return Convert.ToHexString(hashBytes).ToLowerInvariant();
         }
 
+        public static string? NormalizarTelefono(string? telefono)
+        {
+            if (string.IsNullOrWhiteSpace(telefono))
+                return null;
+
+            string t = telefono.Trim();
+            bool tienePrefijoWhatsapp = t.StartsWith("whatsapp:", StringComparison.OrdinalIgnoreCase);
+            if (tienePrefijoWhatsapp)
+                t = t.Substring("whatsapp:".Length).Trim();
+
+            t = new string(t.Where(c => !char.IsWhiteSpace(c) && c != '-' && c != '(' && c != ')').ToArray());
+            if (string.IsNullOrWhiteSpace(t))
+                return null;
+
+            if (!t.StartsWith("+") && t.All(char.IsDigit))
+                t = "+" + t;
+
+            return "whatsapp:" + t;
+        }
+
         private static byte[] ObtenerClaveAes256Bytes(string llaveSecreta)
         {
             if (string.IsNullOrWhiteSpace(llaveSecreta))

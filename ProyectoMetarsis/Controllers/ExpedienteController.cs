@@ -1,13 +1,10 @@
-﻿using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ProyectoMetarsis.Data;
-using ProyectoMetarsis.Models;
 using ProyectoMetarsis.Security;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
-
 
 namespace ProyectoMetarsis.Controllers
 {
@@ -30,6 +27,18 @@ namespace ProyectoMetarsis.Controllers
         {
             var casosPendientes = await _context.Expedientes
                 .Where(e => e.Estatus == "Esperando asignación")
+                .Select(e => new
+                {
+                    e.Id,
+                    e.FechaHoraRecepcion,
+                    e.Estatus,
+                    e.PasoTriage,
+                    e.Categoria,
+                    e.SentimientoActual,
+                    e.EsUrgente,
+                    e.Prioridad,
+                    e.ProfesionalAsignadoId
+                })
                 .ToListAsync();
 
             var casosOrdenados = casosPendientes
@@ -40,33 +49,51 @@ namespace ProyectoMetarsis.Controllers
             return Ok(casosOrdenados);
         }
 
-        // Cambia un expediente pendiente a "En atención" y registra la hora de inicio de atención
-        [HttpPut("tomar-caso/{id}")]
-        public async Task<IActionResult> TomarCaso(int id)
+        // Cambia un expediente pendiente a "En atención", asigna el profesional y registra la hora de inicio
+        [HttpPut("tomar-caso/{id:int}")]
+        public async Task<IActionResult> TomarCaso(int id, [FromQuery] int profesionalId)
         {
-            var expediente = await _context.Expedientes.FindAsync(id);
+            if (profesionalId <= 0)
+                return BadRequest(new { mensaje = "Debe indicar un profesionalId valido." });
 
-            if (expediente == null)
+            var profesional = await _context.Profesionales.FindAsync(profesionalId);
+            if (profesional == null)
+                return NotFound(new { mensaje = "El profesional no existe en la base de datos." });
+
+            DateTime ahora = DateTime.UtcNow;
+            int filasAfectadas = await _context.Expedientes
+                .Where(e => e.Id == id && e.Estatus == "Esperando asignación")
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(e => e.Estatus, "En atención")
+                    .SetProperty(e => e.ProfesionalAsignadoId, profesionalId)
+                    .SetProperty(e => e.FechaInicioAtencion, ahora));
+
+            if (filasAfectadas == 0)
             {
-                return NotFound("El caso no existe en la base de datos");
+                var existe = await _context.Expedientes.AnyAsync(e => e.Id == id);
+                if (!existe)
+                    return NotFound(new { mensaje = "El caso no existe en la base de datos." });
+
+                return Conflict(new { mensaje = "Este caso ya fue tomado por otro profesional o aun no termina su triage." });
             }
 
-            // Evita tomar casos que ya fueron asignados o que aún no completan el triaje
-            if (expediente.Estatus != "Esperando asignación")
-            {
-                return BadRequest("Este caso ya fue tomado por otro profesional o aún no termina su triage");
-            }
-
-            expediente.Estatus = "En atención";
-            expediente.FechaInicioAtencion = DateTime.UtcNow;
-
+            profesional.CargaTrabajo += 1;
             await _context.SaveChangesAsync();
+
+            var expediente = await _context.Expedientes.AsNoTracking().FirstAsync(e => e.Id == id);
 
             return Ok(new
             {
-                Mensaje = "Caso asignado exitosamente al profesional",
-                Expediente = expediente
-
+                mensaje = "Caso asignado exitosamente al profesional.",
+                expediente = new
+                {
+                    expediente.Id,
+                    expediente.Estatus,
+                    expediente.Prioridad,
+                    expediente.Categoria,
+                    expediente.ProfesionalAsignadoId,
+                    expediente.FechaInicioAtencion
+                }
             });
         }
     }

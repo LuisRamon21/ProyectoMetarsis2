@@ -43,6 +43,7 @@ namespace ProyectoMetarsis.Migrations
                         .HasColumnType("bit");
 
                     b.Property<string>("Estatus")
+                        .HasMaxLength(450)
                         .HasColumnType("nvarchar(450)");
 
                     b.Property<DateTime?>("FechaFinAtencion")
@@ -85,6 +86,8 @@ namespace ProyectoMetarsis.Migrations
 
                     b.HasIndex("NumeroTelefonoHash");
 
+                    b.HasIndex("ProfesionalAsignadoId");
+
                     b.ToTable("Expedientes");
                 });
 
@@ -109,6 +112,8 @@ namespace ProyectoMetarsis.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ExpedienteId");
 
                     b.ToTable("MensajesChat");
                 });
@@ -145,9 +150,28 @@ namespace ProyectoMetarsis.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("NumeroTelefonoHash");
+                    b.HasIndex("NumeroTelefonoHash")
+                        .IsUnique()
+                        .HasFilter("[NumeroTelefonoHash] IS NOT NULL");
 
                     b.ToTable("Profesionales");
+                });
+
+            modelBuilder.Entity("ProyectoMetarsis.Models.Expediente", b =>
+                {
+                    b.HasOne("ProyectoMetarsis.Models.Profesional", null)
+                        .WithMany()
+                        .HasForeignKey("ProfesionalAsignadoId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("ProyectoMetarsis.Models.MensajeChat", b =>
+                {
+                    b.HasOne("ProyectoMetarsis.Models.Expediente", null)
+                        .WithMany()
+                        .HasForeignKey("ExpedienteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 #pragma warning restore 612, 618
         }

@@ -1,20 +1,20 @@
-﻿using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Twilio;
-using Twilio.Rest.Api.V2010.Account;
-using Twilio.Exceptions;
-using Twilio.AspNet.Core;
-using Twilio.TwiML;
-using ProyectoMetarsis.Models;
 using ProyectoMetarsis.Data;
+using ProyectoMetarsis.Models;
 using ProyectoMetarsis.Security;
-using System.Threading.Tasks;
-using System.Linq;
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Twilio;
+using Twilio.AspNet.Core;
+using Twilio.Exceptions;
+using Twilio.Rest.Api.V2010.Account;
+using Twilio.TwiML;
 
 namespace ProyectoMetarsis.Controllers
 {
@@ -32,7 +32,6 @@ namespace ProyectoMetarsis.Controllers
             _context = context;
             _config = config;
             _logger = logger;
-            // Llave HMAC para generar el Blind Index y localizar teléfonos sin exponerlos en plano
             _llaveBlindIndex = _config["Seguridad:LlaveBlindIndex"]
                 ?? throw new InvalidOperationException("No se encontró 'Seguridad:LlaveBlindIndex' en la configuración.");
         }
@@ -47,7 +46,7 @@ namespace ProyectoMetarsis.Controllers
             string cuerpoOriginalSeguro = formData["Body"].ToString();
             string cuerpoRecortado = cuerpoOriginalSeguro.Trim();
             string mensajeUsuario = cuerpoRecortado.ToLower();
-            string telefonoRemitente = formData["From"].ToString();
+            string telefonoRemitente = CriptografiaHelper.NormalizarTelefono(formData["From"].ToString()) ?? formData["From"].ToString().Trim();
             string? telefonoHash = CriptografiaHelper.GenerarBlindIndex(telefonoRemitente, _llaveBlindIndex);
 
             // [MÓDULO 6 - CHAT ANÓNIMO] Captura adjuntos multimedia iniciales (imágenes, audios, documentos)
@@ -59,8 +58,12 @@ namespace ProyectoMetarsis.Controllers
             }
 
             // Determina si el remitente corresponde a un psicólogo registrado
-            var esProfesional = await _context.Profesionales
-                .FirstOrDefaultAsync(p => p.NumeroTelefonoHash == telefonoHash);
+            Profesional? esProfesional = null;
+            if (!string.IsNullOrWhiteSpace(telefonoHash))
+            {
+                esProfesional = await _context.Profesionales
+                    .FirstOrDefaultAsync(p => p.NumeroTelefonoHash == telefonoHash);
+            }
 
             // =========================================================================
             // FLUJO 1: LÓGICA DE CONTROL PARA EL PROFESIONAL DE LA SALUD
@@ -70,73 +73,93 @@ namespace ProyectoMetarsis.Controllers
                 // [MÓDULO 5 - NOTIFICACIÓN AL PSICÓLOGO] Aceptación del caso y aviso automático al resto
                 if (mensajeUsuario == "aceptar")
                 {
-                    var casoPendiente = await _context.Expedientes
+                    var candidatos = await _context.Expedientes
                         .Where(e => e.Estatus == "Esperando asignación")
-                        .OrderBy(e => e.FechaHoraRecepcion)
-                        .FirstOrDefaultAsync();
+                        .ToListAsync();
+
+                    var casoPendiente = candidatos
+                        .OrderBy(e => e.Prioridad == "ALTA" ? 1 : (e.Prioridad == "MEDIA" ? 2 : 3))
+                        .ThenBy(e => e.FechaHoraRecepcion)
+                        .FirstOrDefault();
 
                     if (casoPendiente != null)
                     {
-                        casoPendiente.Estatus = "En atención";
-                        casoPendiente.ProfesionalAsignadoId = esProfesional.Id;
-                        casoPendiente.FechaInicioAtencion = DateTime.UtcNow;
-                        esProfesional.CargaTrabajo += 1;
+                        DateTime ahoraAsignacion = DateTime.UtcNow;
+                        int filasAfectadas = await _context.Expedientes
+                            .Where(e => e.Id == casoPendiente.Id && e.Estatus == "Esperando asignación")
+                            .ExecuteUpdateAsync(setters => setters
+                                .SetProperty(e => e.Estatus, "En atención")
+                                .SetProperty(e => e.ProfesionalAsignadoId, esProfesional.Id)
+                                .SetProperty(e => e.FechaInicioAtencion, ahoraAsignacion));
 
-                        await _context.SaveChangesAsync();
-
-                        string accountSid = _config["Twilio:AccountSid"] ?? string.Empty;
-                        string authToken = _config["Twilio:AuthToken"] ?? string.Empty;
-                        string twilioNumber = _config["Twilio:WhatsAppNumber"] ?? string.Empty;
-
-                        if (!string.IsNullOrWhiteSpace(accountSid) && !string.IsNullOrWhiteSpace(authToken))
+                        if (filasAfectadas == 0)
                         {
-                            TwilioClient.Init(accountSid, authToken);
+                            respuestaTwilio.Message("⏳ El caso ya fue asignado a otro profesional. Intenta nuevamente con *ACEPTAR* si hay otra solicitud pendiente.");
+                        }
+                        else
+                        {
+                            esProfesional.CargaTrabajo += 1;
+                            await _context.SaveChangesAsync();
 
-                            // [MÓDULO 5 - NOTIFICACIÓN AL PSICÓLOGO] Informa a los demás disponibles que el caso ya fue asignado
-                            var otrosPsicologos = await _context.Profesionales
-                                .Where(p => p.EstaDisponible && p.Id != esProfesional.Id)
-                                .ToListAsync();
+                            casoPendiente.Estatus = "En atención";
+                            casoPendiente.ProfesionalAsignadoId = esProfesional.Id;
+                            casoPendiente.FechaInicioAtencion = ahoraAsignacion;
 
-                            string mensajeYaAsignado =
-                                $"ℹ️ El caso de *{(casoPendiente.Categoria ?? "General")}* (Prioridad: *{(casoPendiente.Prioridad ?? "Media")}*) ya fue asignado a otro profesional.";
+                            string accountSid = _config["Twilio:AccountSid"] ?? string.Empty;
+                            string authToken = _config["Twilio:AuthToken"] ?? string.Empty;
+                            string twilioNumber = _config["Twilio:WhatsAppNumber"] ?? string.Empty;
 
-                            foreach (var otroPsico in otrosPsicologos)
+                            if (!string.IsNullOrWhiteSpace(accountSid) && !string.IsNullOrWhiteSpace(authToken))
                             {
-                                if (string.IsNullOrWhiteSpace(otroPsico.NumeroTelefono))
-                                    continue;
+                                TwilioClient.Init(accountSid, authToken);
 
-                                try
+                                // [MÓDULO 5 - NOTIFICACIÓN AL PSICÓLOGO] Informa a los demás disponibles que el caso ya fue asignado
+                                var otrosPsicologos = await _context.Profesionales
+                                    .Where(p => p.EstaDisponible && p.Id != esProfesional.Id)
+                                    .ToListAsync();
+
+                                string mensajeYaAsignado =
+                                    $"ℹ️ El caso de *{(casoPendiente.Categoria ?? "General")}* (Prioridad: *{(casoPendiente.Prioridad ?? "Media")}*) ya fue asignado a otro profesional.";
+
+                                foreach (var otroPsico in otrosPsicologos)
                                 {
-                                    await MessageResource.CreateAsync(
-                                        body: mensajeYaAsignado,
-                                        from: new Twilio.Types.PhoneNumber(twilioNumber),
-                                        to: new Twilio.Types.PhoneNumber(otroPsico.NumeroTelefono)
-                                    );
-                                }
-                                catch (TwilioException ex)
-                                {
-                                    _logger.LogWarning(ex, "No se pudo enviar aviso de caso ya asignado a ProfesionalId: {ProfesionalId}", otroPsico.Id);
+                                    string? telefonoDestino = CriptografiaHelper.NormalizarTelefono(otroPsico.NumeroTelefono);
+                                    if (string.IsNullOrWhiteSpace(telefonoDestino))
+                                        continue;
+
+                                    try
+                                    {
+                                        await MessageResource.CreateAsync(
+                                            body: mensajeYaAsignado,
+                                            from: new Twilio.Types.PhoneNumber(twilioNumber),
+                                            to: new Twilio.Types.PhoneNumber(telefonoDestino)
+                                        );
+                                    }
+                                    catch (TwilioException ex)
+                                    {
+                                        _logger.LogWarning(ex, "No se pudo enviar aviso de caso ya asignado a ProfesionalId: {ProfesionalId}", otroPsico.Id);
+                                    }
                                 }
                             }
-                        }
 
-                        respuestaTwilio.Message(
-                            $"✅ *Has sido asignado al caso.*\n\n" +
-                            $"📋 Categoría: {casoPendiente.Categoria}\n" +
-                            $"🔴 Prioridad: {casoPendiente.Prioridad}\n\n" +
-                            $"💬 Ya puedes enviarle mensajes al paciente.\n\n" +
-                            $"🔒 Para terminar la sesión, escribe *FINALIZAR* (o *FINALIZAR* seguido de una breve nota del resultado)."
-                        );
+                            respuestaTwilio.Message(
+                                $"✅ *Has sido asignado al caso.*\n\n" +
+                                $"📋 Categoría: {casoPendiente.Categoria}\n" +
+                                $"🚨 Prioridad: {casoPendiente.Prioridad}\n\n" +
+                                $"💬 Ya puedes enviarle mensajes al paciente.\n\n" +
+                                $"🔴 Para terminar la sesión, escribe *FINALIZAR* (o *FINALIZAR* seguido de una breve nota del resultado)."
+                            );
+                        }
                     }
                     else
                     {
-                        respuestaTwilio.Message("⚠️ El caso ya fue asignado a otro profesional o no hay solicitudes pendientes en este momento.");
+                        respuestaTwilio.Message("📭 No hay solicitudes pendientes en este momento.");
                     }
                 }
                 // [MÓDULO 5 - NOTIFICACIÓN AL PSICÓLOGO] Rechazo de solicitud
                 else if (mensajeUsuario == "rechazar")
                 {
-                    respuestaTwilio.Message("⏭️ Caso rechazado. Se notificará al resto del equipo disponible.");
+                    respuestaTwilio.Message("❌ Has rechazado esta solicitud. El caso sigue pendiente para otros profesionales disponibles.");
                 }
                 // [MÓDULO 5 - NOTIFICACIÓN AL PSICÓLOGO] Marcar disponibilidad activa por WhatsApp
                 else if (mensajeUsuario == "disponible")
@@ -195,31 +218,38 @@ namespace ProyectoMetarsis.Controllers
                         string authToken = _config["Twilio:AuthToken"] ?? string.Empty;
                         string twilioNumber = _config["Twilio:WhatsAppNumber"] ?? string.Empty;
 
-                        TwilioClient.Init(accountSid, authToken);
+                        if (!string.IsNullOrWhiteSpace(accountSid) && !string.IsNullOrWhiteSpace(authToken))
+                        {
+                            TwilioClient.Init(accountSid, authToken);
 
-                        try
-                        {
-                            await MessageResource.CreateAsync(
-                                body: "🌿 El profesional ha finalizado la sesión.\n\nEsperamos haberte sido de gran ayuda hoy. ¡Gracias por confiar en Metarsis! 💙",
-                                from: new Twilio.Types.PhoneNumber(twilioNumber),
-                                to: new Twilio.Types.PhoneNumber(casoActivo.NumeroTelefono ?? string.Empty)
-                            );
-                        }
-                        catch (TwilioException ex)
-                        {
-                            _logger.LogError(ex, "Fallo al notificar finalización de sesión al paciente del ExpedienteId: {ExpedienteId}", casoActivo.Id);
+                            string? telefonoPaciente = CriptografiaHelper.NormalizarTelefono(casoActivo.NumeroTelefono);
+                            if (!string.IsNullOrWhiteSpace(telefonoPaciente))
+                            {
+                                try
+                                {
+                                    await MessageResource.CreateAsync(
+                                        body: "🌿 El profesional ha finalizado la sesión.\n\nEsperamos haberte sido de gran ayuda hoy. ¡Gracias por confiar en Metarsis! 💙",
+                                        from: new Twilio.Types.PhoneNumber(twilioNumber),
+                                        to: new Twilio.Types.PhoneNumber(telefonoPaciente)
+                                    );
+                                }
+                                catch (TwilioException ex)
+                                {
+                                    _logger.LogError(ex, "Fallo al notificar finalización de sesión al paciente del ExpedienteId: {ExpedienteId}", casoActivo.Id);
+                                }
+                            }
                         }
 
                         respuestaTwilio.Message(
-                            $"🔒 Has cerrado el caso exitosamente.\n\n" +
+                            $"✅ Has cerrado el caso exitosamente.\n\n" +
                             $"⏱️ Duración: {casoActivo.DuracionMinutos} min\n" +
                             $"📝 Resultado: {casoActivo.ResultadoCaso}\n\n" +
-                            $"Tu carga de trabajo ha disminuido. ¡Buen trabajo! 👏"
+                            $"Tu carga de trabajo ha disminuido. ¡Buen trabajo! 🧠"
                         );
                     }
                     else
                     {
-                        respuestaTwilio.Message("ℹ️ No tienes ningún caso activo para finalizar en este momento.");
+                        respuestaTwilio.Message("⚠️ No tienes ningún caso activo para finalizar en este momento.");
                     }
                 }
                 else
@@ -244,21 +274,37 @@ namespace ProyectoMetarsis.Controllers
                         string authToken = _config["Twilio:AuthToken"] ?? string.Empty;
                         string twilioNumber = _config["Twilio:WhatsAppNumber"] ?? string.Empty;
 
-                        TwilioClient.Init(accountSid, authToken);
+                        if (!string.IsNullOrWhiteSpace(accountSid) && !string.IsNullOrWhiteSpace(authToken))
+                        {
+                            TwilioClient.Init(accountSid, authToken);
 
-                        try
-                        {
-                            await MessageResource.CreateAsync(
-                                body: cuerpoOriginalSeguro,
-                                mediaUrl: mediaUrls.Any() ? mediaUrls : null,
-                                from: new Twilio.Types.PhoneNumber(twilioNumber),
-                                to: new Twilio.Types.PhoneNumber(casoActivo.NumeroTelefono ?? string.Empty)
-                            );
+                            string? telefonoPacienteDestino = CriptografiaHelper.NormalizarTelefono(casoActivo.NumeroTelefono);
+                            if (string.IsNullOrWhiteSpace(telefonoPacienteDestino))
+                            {
+                                respuestaTwilio.Message("No se pudo entregar el mensaje: el paciente no tiene un teléfono válido registrado.");
+                            }
+                            else
+                            {
+                                try
+                                {
+                                    await MessageResource.CreateAsync(
+                                        body: cuerpoOriginalSeguro,
+                                        mediaUrl: mediaUrls.Any() ? mediaUrls : null,
+                                        from: new Twilio.Types.PhoneNumber(twilioNumber),
+                                        to: new Twilio.Types.PhoneNumber(telefonoPacienteDestino)
+                                    );
+                                }
+                                catch (TwilioException ex)
+                                {
+                                    _logger.LogError(ex, "Error al enrutar mensaje del profesional al paciente del ExpedienteId: {ExpedienteId}", casoActivo.Id);
+                                    respuestaTwilio.Message("❌ Error de red: no se pudo entregar tu mensaje al paciente.");
+                                }
+                            }
                         }
-                        catch (TwilioException ex)
+                        else
                         {
-                            _logger.LogError(ex, "Error al enrutar mensaje del profesional al paciente del ExpedienteId: {ExpedienteId}", casoActivo.Id);
-                            respuestaTwilio.Message("❌ Error de red: No se pudo entregar tu mensaje al paciente.");
+                            _logger.LogError("Configuración de Twilio incompleta al intentar enviar mensaje del profesional.");
+                            respuestaTwilio.Message("⚠️ No se pudo enviar el mensaje: falta configuración de Twilio.");
                         }
                     }
                     else
@@ -274,7 +320,7 @@ namespace ProyectoMetarsis.Controllers
                 catch (DbUpdateException ex)
                 {
                     _logger.LogError(ex, "Error al guardar el estado del ProfesionalId: {ProfesionalId}", esProfesional.Id);
-                    respuestaTwilio.Message("⚙️ Ocurrió un problema interno al procesar tu instrucción.");
+                    respuestaTwilio.Message("⚠️ Ocurrió un problema interno al procesar tu instrucción.");
                 }
             }
             // =========================================================================
@@ -282,8 +328,12 @@ namespace ProyectoMetarsis.Controllers
             // =========================================================================
             else
             {
-                var expedienteActual = await _context.Expedientes
-                    .FirstOrDefaultAsync(e => e.NumeroTelefonoHash == telefonoHash && e.Estatus != "Finalizado");
+                Expediente? expedienteActual = null;
+                if (!string.IsNullOrWhiteSpace(telefonoHash))
+                {
+                    expedienteActual = await _context.Expedientes
+                        .FirstOrDefaultAsync(e => e.NumeroTelefonoHash == telefonoHash && e.Estatus != "Finalizado");
+                }
 
                 if (expedienteActual == null)
                 {
@@ -302,7 +352,7 @@ namespace ProyectoMetarsis.Controllers
                     {
                         await _context.SaveChangesAsync();
                         respuestaTwilio.Message(
-                            "👋 Hola, bienvenido a *Metarsis*.\n\n" +
+                            "🧠 Hola, bienvenido a *Metarsis*.\n\n" +
                             "Antes de ponerte en contacto con uno de nuestros profesionales, necesito hacerte unas breves preguntas para brindarte la mejor atención posible 💙.\n\n" +
                             "1️⃣ ¿Qué está ocurriendo actualmente?"
                         );
@@ -310,6 +360,7 @@ namespace ProyectoMetarsis.Controllers
                     catch (DbUpdateException ex)
                     {
                         _logger.LogError(ex, "Fallo al crear nuevo expediente en flujo de triaje.");
+                        respuestaTwilio.Message("⚠️ Ocurrió un problema al iniciar tu solicitud. Intenta nuevamente en unos momentos.");
                     }
                 }
                 else if (expedienteActual.Estatus == "En_Triage")
@@ -320,7 +371,7 @@ namespace ProyectoMetarsis.Controllers
                         case 1:
                             expedienteActual.SituacionActual = cuerpoOriginalSeguro;
                             expedienteActual.PasoTriage = 2;
-                            respuestaTwilio.Message("2️⃣ ¿Cuál es el principal motivo por el que buscas apoyo?\nResponde con el número de la opción:\n\n1. 😰 Ansiedad\n2. 😔 Tristeza\n3. 💔 Problemas de pareja\n4. 👨‍👩‍👧 Problemas familiares\n5. 💼 Estrés laboral\n6. ⚠️ Violencia\n7. 🕊️ Duelo\n8. 🪞 Autoestima\n9. 💬 Otro");
+                            respuestaTwilio.Message("2️⃣ ¿Cuál es el principal motivo por el que buscas apoyo?\nResponde con el número de la opción:\n\n1. 😰 Ansiedad\n2. 😢 Tristeza\n3. 💔 Problemas de pareja\n4. 👨‍👩‍👧 Problemas familiares\n5. 💼 Estrés laboral\n6. 🚨 Violencia\n7. 🕊️ Duelo\n8. 🪞 Autoestima\n9. 📝 Otro");
                             break;
 
                         case 2:
@@ -329,7 +380,7 @@ namespace ProyectoMetarsis.Controllers
                             {
                                 expedienteActual.Categoria = categorias[opcionCat];
                                 expedienteActual.PasoTriage = 3;
-                                respuestaTwilio.Message("3️⃣ ¿Cómo te sientes en este momento?\nResponde con un número:\n\n1. 🛑 Muy mal\n2. 🌧️ Mal\n3. ☁️ Regular\n4. ☀️ Bien");
+                                respuestaTwilio.Message("3️⃣ ¿Cómo te sientes en este momento?\nResponde con un número:\n\n1. 😞 Muy mal\n2. 🙁 Mal\n3. 😐 Regular\n4. 🙂 Bien");
                             }
                             else respuestaTwilio.Message("⚠️ Por favor, responde únicamente con un número del 1 al 9.");
                             break;
@@ -340,7 +391,7 @@ namespace ProyectoMetarsis.Controllers
                             {
                                 expedienteActual.SentimientoActual = sentimientos[opcionSent];
                                 expedienteActual.PasoTriage = 4;
-                                respuestaTwilio.Message("4️⃣ ¿Consideras que es una situación urgente? 🚨\n\nResponde *SÍ* o *NO*");
+                                respuestaTwilio.Message("4️⃣ ¿Consideras que es una situación urgente? 🚨\n\nResponde *Sí* o *NO*");
                             }
                             else respuestaTwilio.Message("⚠️ Por favor, responde únicamente con un número del 1 al 4.");
                             break;
@@ -372,6 +423,8 @@ namespace ProyectoMetarsis.Controllers
                             catch (DbUpdateException ex)
                             {
                                 _logger.LogError(ex, "Error al finalizar triaje para ExpedienteId: {ExpedienteId}", expedienteActual.Id);
+                                respuestaTwilio.Message("⚠️ Ocurrió un problema al registrar tu caso. Intenta nuevamente.");
+                                break;
                             }
 
                             // [MÓDULO 4 - COLA DE ESPERA Y ASIGNACIÓN] Busca psicólogos por disponibilidad, idioma, especialidad y carga
@@ -397,23 +450,34 @@ namespace ProyectoMetarsis.Controllers
                                 string authToken = _config["Twilio:AuthToken"] ?? string.Empty;
                                 string twilioNumber = _config["Twilio:WhatsAppNumber"] ?? string.Empty;
 
-                                TwilioClient.Init(accountSid, authToken);
-                                string mensajeAlerta = $"🚨 *NUEVA SOLICITUD*\n\n📋 Motivo: {expedienteActual.Categoria}\n🔴 Prioridad: {expedienteActual.Prioridad}\n\nResponde:\n✅ *ACEPTAR*\no\n❌ *RECHAZAR*";
-
-                                foreach (var psico in psicologosDisponibles)
+                                if (!string.IsNullOrWhiteSpace(accountSid) && !string.IsNullOrWhiteSpace(authToken))
                                 {
-                                    try
+                                    TwilioClient.Init(accountSid, authToken);
+                                    string mensajeAlerta = $"🚨 *NUEVA SOLICITUD*\n\n📋 Motivo: {expedienteActual.Categoria}\n⚡ Prioridad: {expedienteActual.Prioridad}\n\nResponde:\n✅ *ACEPTAR*\no\n❌ *RECHAZAR*";
+
+                                    foreach (var psico in psicologosDisponibles)
                                     {
-                                        await MessageResource.CreateAsync(
-                                            body: mensajeAlerta,
-                                            from: new Twilio.Types.PhoneNumber(twilioNumber),
-                                            to: new Twilio.Types.PhoneNumber(psico.NumeroTelefono ?? string.Empty)
-                                        );
+                                        string? telefonoDestino = CriptografiaHelper.NormalizarTelefono(psico.NumeroTelefono);
+                                        if (string.IsNullOrWhiteSpace(telefonoDestino))
+                                            continue;
+
+                                        try
+                                        {
+                                            await MessageResource.CreateAsync(
+                                                body: mensajeAlerta,
+                                                from: new Twilio.Types.PhoneNumber(twilioNumber),
+                                                to: new Twilio.Types.PhoneNumber(telefonoDestino)
+                                            );
+                                        }
+                                        catch (TwilioException ex)
+                                        {
+                                            _logger.LogWarning(ex, "Broadcast fallido para ProfesionalId: {ProfesionalId}", psico.Id);
+                                        }
                                     }
-                                    catch (TwilioException ex)
-                                    {
-                                        _logger.LogWarning(ex, "Broadcast fallido para ProfesionalId: {ProfesionalId}", psico.Id);
-                                    }
+                                }
+                                else
+                                {
+                                    _logger.LogError("Configuración de Twilio incompleta al notificar profesionales.");
                                 }
                             }
 
@@ -421,7 +485,7 @@ namespace ProyectoMetarsis.Controllers
                             respuestaTwilio.Message(
                                 "✅ ¡Gracias por tus respuestas! Hemos registrado tu caso.\n\n" +
                                 "Estamos buscando un profesional disponible para atenderte 🧑‍⚕️.\n\n" +
-                                "⏳ Tiempo estimado de espera: 3 minutos."
+                                "⏱️ Tiempo estimado de espera: 3 minutos."
                             );
                             break;
                     }
@@ -435,6 +499,7 @@ namespace ProyectoMetarsis.Controllers
                         catch (DbUpdateException ex)
                         {
                             _logger.LogError(ex, "Error al actualizar triaje para ExpedienteId: {ExpedienteId}", expedienteActual.Id);
+                            respuestaTwilio.Message("⚠️ Ocurrió un problema al guardar tu respuesta. Intenta nuevamente.");
                         }
                     }
                 }
@@ -468,22 +533,49 @@ namespace ProyectoMetarsis.Controllers
                         string authToken = _config["Twilio:AuthToken"] ?? string.Empty;
                         string twilioNumber = _config["Twilio:WhatsAppNumber"] ?? string.Empty;
 
-                        TwilioClient.Init(accountSid, authToken);
+                        if (!string.IsNullOrWhiteSpace(accountSid) && !string.IsNullOrWhiteSpace(authToken))
+                        {
+                            TwilioClient.Init(accountSid, authToken);
 
-                        try
-                        {
-                            await MessageResource.CreateAsync(
-                                body: cuerpoOriginalSeguro,
-                                mediaUrl: mediaUrls.Any() ? mediaUrls : null,
-                                from: new Twilio.Types.PhoneNumber(twilioNumber),
-                                to: new Twilio.Types.PhoneNumber(psicologo.NumeroTelefono ?? string.Empty)
-                            );
+                            string? telefonoPsicoDestino = CriptografiaHelper.NormalizarTelefono(psicologo.NumeroTelefono);
+                            if (!string.IsNullOrWhiteSpace(telefonoPsicoDestino))
+                            {
+                                try
+                                {
+                                    await MessageResource.CreateAsync(
+                                        body: cuerpoOriginalSeguro,
+                                        mediaUrl: mediaUrls.Any() ? mediaUrls : null,
+                                        from: new Twilio.Types.PhoneNumber(twilioNumber),
+                                        to: new Twilio.Types.PhoneNumber(telefonoPsicoDestino)
+                                    );
+                                }
+                                catch (TwilioException ex)
+                                {
+                                    _logger.LogError(ex, "Error al enrutar mensaje al ProfesionalId: {ProfesionalId}", psicologo.Id);
+                                }
+                            }
+                            else
+                            {
+                                _logger.LogWarning("No se pudo enrutar mensaje al ProfesionalId: {ProfesionalId} porque no tiene telefono valido.", psicologo.Id);
+                            }
                         }
-                        catch (TwilioException ex)
+                        else
                         {
-                            _logger.LogError(ex, "Error al enrutar mensaje al ProfesionalId: {ProfesionalId}", psicologo.Id);
+                            _logger.LogError("Configuración de Twilio incompleta al enrutar mensaje del paciente.");
                         }
                     }
+                }
+                else if (expedienteActual.Estatus == "En atención" && expedienteActual.ProfesionalAsignadoId == null)
+                {
+                    respuestaTwilio.Message("Tu caso fue marcado en atención, pero aún no tiene un profesional asignado. Por favor espera un momento.");
+                }
+                else if (expedienteActual.Estatus == "Esperando asignación")
+                {
+                    respuestaTwilio.Message("Seguimos buscando un profesional disponible para atenderte. Por favor espera, en cuanto alguien acepte tu caso te avisaremos por este chat.");
+                }
+                else
+                {
+                    respuestaTwilio.Message("Recibimos tu mensaje. Si necesitas iniciar una nueva solicitud, escribe cualquier mensaje y con gusto te atendemos.");
                 }
             }
 
