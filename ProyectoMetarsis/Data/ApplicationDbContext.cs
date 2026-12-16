@@ -7,10 +7,13 @@ using System;
 
 namespace ProyectoMetarsis.Data
 {
+    // Contexto principal de EF Core: define tablas, relaciones y reglas de persistencia del sistema
     public class ApplicationDbContext : DbContext
     {
+        // Llave AES usada por los convertidores para cifrar/descifrar datos sensibles al guardar y leer
         private readonly string _llaveAes;
 
+        // Carga la llave de cifrado desde la configuración (User Secrets / variables de entorno)
         public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options, IConfiguration config)
             : base(options)
         {
@@ -18,10 +21,12 @@ namespace ProyectoMetarsis.Data
                 ?? throw new InvalidOperationException("No se encontró 'Seguridad:LlaveAES' en User Secrets o variables de entorno.");
         }
 
+        // Tablas del dominio: expedientes clínicos, profesionales y historial de chat
         public DbSet<Expediente> Expedientes { get; set; }
         public DbSet<Profesional> Profesionales { get; set; }
         public DbSet<MensajeChat> MensajesChat { get; set; }
 
+        // Configura el modelo: cifrado de campos sensibles, índices y relaciones entre entidades
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);

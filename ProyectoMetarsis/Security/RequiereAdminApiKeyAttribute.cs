@@ -22,6 +22,7 @@ namespace ProyectoMetarsis.Security
             }
         }
 
+        // Compara hashes SHA-256 en tiempo constante para evitar filtrado por timing attacks
         internal static bool ApiKeyValida(string? recibida, string? esperada)
         {
             if (string.IsNullOrWhiteSpace(esperada))

@@ -3,9 +3,12 @@ using System.ComponentModel.DataAnnotations;
 
 namespace ProyectoMetarsis.Models
 {
+    // Representa el caso/solicitud de atención de un paciente y concentra su ciclo de vida completo
     public class Expediente
     {
         public int Id { get; set; }
+
+        // Teléfono del paciente (cifrado en BD) y su hash determinista para búsquedas sin exponer el dato
         public string? NumeroTelefono { get; set; }
         public string? NumeroTelefonoHash { get; set; }
         public DateTime FechaHoraRecepcion { get; set; } = DateTime.UtcNow;
@@ -13,6 +16,7 @@ namespace ProyectoMetarsis.Models
         [MaxLength(450)]
         public string? Estatus { get; set; }
 
+        // Número de la pregunta actual dentro del flujo de triage conversacional (1-5)
         public int PasoTriage { get; set; }
 
         // Respuestas del Triage (campos sensibles cifrados con AES-256 en DbContext)

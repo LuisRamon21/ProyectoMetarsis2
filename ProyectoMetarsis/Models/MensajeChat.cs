@@ -2,6 +2,7 @@
 
 namespace ProyectoMetarsis.Models
 {
+    // Mensaje individual del chat anónimo paciente-profesional, persistido para historial del expediente
     public class MensajeChat
     {
         public int Id { get; set; }

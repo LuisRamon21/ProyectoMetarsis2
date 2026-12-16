@@ -2,6 +2,7 @@
 
 namespace ProyectoMetarsis.Dtos
 {
+    // Datos de entrada para registrar un nuevo profesional en el sistema
     public class CrearProfesionalDto
     {
         [Required]

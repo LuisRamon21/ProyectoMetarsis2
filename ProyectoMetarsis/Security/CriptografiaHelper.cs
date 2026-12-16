@@ -6,8 +6,10 @@ using System.Text;
 
 namespace ProyectoMetarsis.Security
 {
+    // Utilidades criptográficas para proteger datos sensibles (cifrado AES, hash de búsqueda y normalización)
     public static class CriptografiaHelper
     {
+        // Cifra texto con AES-256-CBC; el IV aleatorio se antepone al ciphertext y el resultado se devuelve en Base64
         public static string? Encriptar(string? textoPlano, string llaveSecreta)
         {
             if (string.IsNullOrEmpty(textoPlano))
@@ -35,6 +37,7 @@ namespace ProyectoMetarsis.Security
             return Convert.ToBase64String(ms.ToArray());
         }
 
+        // Descifra un valor generado por Encriptar (extrae el IV, descifra con AES-256-CBC y devuelve texto UTF-8)
         public static string? Desencriptar(string? textoCifrado, string llaveSecreta)
         {
             if (string.IsNullOrEmpty(textoCifrado))
@@ -67,6 +70,7 @@ namespace ProyectoMetarsis.Security
             return Encoding.UTF8.GetString(ms.ToArray());
         }
 
+        // Genera un hash determinista (HMAC-SHA256) para buscar por igualdad sin almacenar el dato en texto plano
         public static string? GenerarBlindIndex(string? textoPlano, string llaveSecreta)
         {
             if (string.IsNullOrWhiteSpace(textoPlano))
@@ -85,6 +89,7 @@ namespace ProyectoMetarsis.Security
             return Convert.ToHexString(hashBytes).ToLowerInvariant();
         }
 
+        // Normaliza números al formato canónico usado por Twilio/WhatsApp (prefijo whatsapp: y +dígitos)
         public static string? NormalizarTelefono(string? telefono)
         {
             if (string.IsNullOrWhiteSpace(telefono))
@@ -105,6 +110,7 @@ namespace ProyectoMetarsis.Security
             return "whatsapp:" + t;
         }
 
+        // Obtiene una clave de 32 bytes (256 bits): hex directo si aplica, o derivación SHA-256 del texto
         private static byte[] ObtenerClaveAes256Bytes(string llaveSecreta)
         {
             if (string.IsNullOrWhiteSpace(llaveSecreta))
