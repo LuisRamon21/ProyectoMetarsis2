@@ -41,8 +41,8 @@ Backend monolítico organizado por responsabilidades, con controladores REST y p
 
 ```mermaid
 flowchart TD
-    U[Participante de prueba] <-->|WhatsApp| T[Twilio]
-    P[Profesional de prueba] <-->|WhatsApp| T
+    U[Usuario/Paciente] <-->|WhatsApp| T[Twilio]
+    P[Profesional] <-->|WhatsApp| T
     T <-->|HTTPS / webhook / API| W[ASP.NET Core]
     A[Cliente administrativo] -->|REST / API Key| W
     W --> D[Entity Framework Core]
